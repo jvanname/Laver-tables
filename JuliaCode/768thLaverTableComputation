@@ -1,0 +1,1314 @@
+#Here is the code for computing the 768th Laver table.
+#I used AI to modify the code (mainly so that the types were UInt128,UInt256,etc).
+#After the 48-th Laver table, I have no mathematical proof that the Laver table calculations are completely correct. These calculations were obtained empirically but not mathematically proven.
+#The pre-computation of the 768th Laver table should take several hours on 1 CPU core. This pre-computation computes the dictionaries exceptiontable,superexceptiontable,ultraexceptiontable,extremeexceptiontable.
+#After pre-computing the 768th Laver table, you will need to manually save the 768th Laver table to your storage device.
+#exceptiontable should have 390 entries.
+#superexceptiontable should have 266 entries.
+#ultraexceptiontable should have 64167 entries.
+#extremeexceptiontable should have 41126 entries.
+
+
+using BitIntegers
+
+const s = 16
+const exps = 1 << s
+const masks = exps - 1
+const onns = UInt64(2)^48 - UInt64(2)^16
+
+const POW2 = [UInt1024(1) << i for i in 0:768]
+const MASKTABLE = [(UInt1024(1) << i) - UInt1024(1) for i in 0:768]
+
+const POW2_128 = [UInt128(1) << i for i in 0:127]
+const MASKTABLE_128 = [(UInt128(1) << i) - UInt128(1) for i in 0:127]
+
+const POW2_256 = [UInt256(1) << i for i in 0:255]
+const MASKTABLE_256 = [(UInt256(1) << i) - UInt256(1) for i in 0:255]
+
+const POW2_512 = [UInt512(1) << i for i in 0:511]
+const MASKTABLE_512 = [(UInt512(1) << i) - UInt512(1) for i in 0:511]
+
+struct ExceptionEntry{T<:Unsigned}
+    comp::Vector{Tuple{T, Int}}
+    lpl::Int
+end
+
+# Allow indexing entry[1] / entry[2] for compatibility with external code
+@inline Base.getindex(e::ExceptionEntry, i::Int) = i == 1 ? e.comp : e.lpl
+
+@inline pow2(i::Int)::UInt1024 = @inbounds POW2[i + 1]
+@inline mask(i::Int)::UInt1024 = @inbounds MASKTABLE[i + 1]
+
+@inline pow2(::Type{UInt64}, i::Int)::UInt64 = UInt64(1) << i
+@inline pow2(::Type{UInt128}, i::Int)::UInt128 = @inbounds POW2_128[i + 1]
+@inline pow2(::Type{UInt256}, i::Int)::UInt256 = @inbounds POW2_256[i + 1]
+@inline pow2(::Type{UInt512}, i::Int)::UInt512 = @inbounds POW2_512[i + 1]
+@inline pow2(::Type{UInt1024}, i::Int)::UInt1024 = @inbounds POW2[i + 1]
+
+@inline mask(::Type{UInt64}, i::Int)::UInt64 = (UInt64(1) << i) - UInt64(1)
+@inline mask(::Type{UInt128}, i::Int)::UInt128 = @inbounds MASKTABLE_128[i + 1]
+@inline mask(::Type{UInt256}, i::Int)::UInt256 = @inbounds MASKTABLE_256[i + 1]
+@inline mask(::Type{UInt512}, i::Int)::UInt512 = @inbounds MASKTABLE_512[i + 1]
+@inline mask(::Type{UInt1024}, i::Int)::UInt1024 = @inbounds MASKTABLE[i + 1]
+
+@inline function onemodulo(x::T, y::T)::T where {T<:Unsigned}
+    return ((x - one(T)) & (y - one(T))) + one(T)
+end
+
+@inline function onemodulo(x::Integer, y::Integer)
+    return ((x - one(x)) & (y - one(y))) + one(x)
+end
+
+@inline function onemod_pow2(x::T, shift::Int)::T where {T<:Unsigned}
+    return ((x - one(T)) & mask(T, shift)) + one(T)
+end
+
+@inline function onemod_pow2(x::Integer, shift::Int)::UInt1024
+    xu = UInt1024(x)
+    return ((xu - UInt1024(1)) & mask(UInt1024, shift)) + UInt1024(1)
+end
+
+# Safely reduce y (from any wider integer type) modulo 2^size into type T (1-based)
+@inline function reduce_y(::Type{T}, y::Integer, size::Int)::T where {T<:Unsigned}
+    return (((y - one(y)) % T) & mask(T, size)) + one(T)
+end
+
+function fastproduct(size::Int, x::UInt64, y::UInt64, table::Vector{Vector{UInt64}})::UInt64
+    if x < UInt64(masks)
+        row = @inbounds table[x]
+        idx = onemodulo(y, UInt64(length(row)))
+        return onemodulo(@inbounds(row[idx]), UInt64(1) << size)
+    elseif (x & UInt64(masks)) == UInt64(0)
+        rem_y = onemodulo(y, UInt64(exps))
+        next_y = ((y - rem_y) >> s) + UInt64(1)
+        sub = fastproduct(size - s, x >> s, next_y, table)
+        return (sub << s) + rem_y - UInt64(exps)
+    elseif x == UInt64(masks)
+        return onemodulo(y, UInt64(1) << (size - s)) << s
+    else
+        inner = fastproduct(size, x & UInt64(masks), y, table)
+        return fastproduct(size, x & onns, inner, table)
+    end
+end
+
+@inline function fastproduct(size::Int, x::Integer, y::Integer, table::Vector{Vector{UInt64}})::UInt64
+    return fastproduct(size, UInt64(x), reduce_y(UInt64, y, size), table)
+end
+
+function build_base_tables()
+    exps_u64 = UInt64(exps)
+    table = [UInt64[UInt64(v + 1)] for v in 1:(exps - 1)]
+
+    @info "Computing 16th Laver table"
+    for i in (exps - 1):-1:1
+        row_i = table[i]
+        j = 1
+        while j <= length(row_i)
+            val = row_i[j]
+            if val < exps_u64
+                target_row = table[val]
+                idx = onemodulo(UInt64(i + 1), UInt64(length(target_row)))
+                ah = target_row[idx]
+            else
+                ah = UInt64(i + 1)
+            end
+            push!(row_i, ah)
+            ah == exps_u64 && break
+            j += 1
+        end
+    end
+    pop!(table)
+
+    for sz in 17:48
+        @info "Computing table $sz"
+        limit = UInt64(1) << sz
+        shift_add = UInt64(1) << (sz - 1)
+        for i in 65534:-1:1
+            row_i = table[i]
+            y_val = UInt64(i + 1)
+            for j in 1:(length(row_i) - 1)
+                row_i[j + 1] = fastproduct(sz, row_i[j], y_val, table)
+            end
+            if last(row_i) < limit
+                old_len = length(row_i)
+                resize!(row_i, old_len * 2)
+                for k in 1:old_len
+                    row_i[old_len + k] = row_i[k] + shift_add
+                end
+            end
+        end
+    end
+
+    return table
+end
+
+const table = build_base_tables()
+
+function compresslist(list::AbstractVector{T}) where {T}
+    out = Tuple{T, Int}[(list[1], 1)]
+    for i in 2:length(list)
+        if list[i] == out[end][1]
+            out[end] = (out[end][1], out[end][2] + 1)
+        else
+            push!(out, (list[i], 1))
+        end
+    end
+    return out
+end
+
+# ------------------------------------------------------------------------------
+# Level 2: sizes 49..96 (UInt128 values, UInt32 keys)
+# ------------------------------------------------------------------------------
+const sss = 32
+const fastlevel48 = 48
+const expsss = UInt128(1) << 32
+const masksss = expsss - UInt128(1)
+const expfastlevel48 = UInt128(1) << 48
+const halfexpfastlevel48 = UInt128(1) << 47
+
+const exceptiontable = Dict{UInt32, ExceptionEntry{UInt128}}()
+
+@inline function smallpseudoproduct(size::Int, x::UInt128, y::UInt128, table::Vector{Vector{UInt64}})::UInt128
+    x > expsss && return UInt128(0)
+    a = UInt128(fastproduct(fastlevel48, x, y, table))
+    if a <= halfexpfastlevel48
+        return a
+    end
+    return a + (pow2(UInt128, size) - expfastlevel48)
+end
+
+function exceptionproduct(exception::ExceptionEntry{UInt128}, size::Int, x::UInt128, y::UInt128, table::Vector{Vector{UInt64}})::UInt128
+    partial = UInt128(fastproduct(fastlevel48, x, y, table))
+    nn = exception.lpl
+    mody = onemod_pow2(y, nn)
+    comp = exception.comp
+    target = size - fastlevel48
+    count = 0
+    @inbounds for i in 1:length(comp)
+        val, runlen = comp[i]
+        take = min(runlen, target - count)
+        if val == pow2(UInt128, nn)
+            nn += 1
+            mody = onemod_pow2(y, nn)
+        end
+        if mody > val
+            partial += mask(UInt128, take) << (fastlevel48 + count)
+        end
+        count += take
+        count >= target && break
+    end
+    return partial
+end
+
+function extendedproduct(size::Int, x::UInt128, y::UInt128, table::Vector{Vector{UInt64}}, exceptiontable::Dict{UInt32, ExceptionEntry{UInt128}})::UInt128
+    if size <= fastlevel48
+        return UInt128(fastproduct(size, x, y, table))
+    end
+    if size > 2 * fastlevel48
+        return UInt128(0)
+    end
+
+    if x < masksss
+        entry = get(exceptiontable, UInt32(x), nothing)
+        if entry === nothing
+            return smallpseudoproduct(size, x, y, table)
+        end
+        return exceptionproduct(entry, size, x, y, table)
+    end
+
+    rem_x = x & masksss
+    if rem_x == UInt128(0)
+        rem_y = onemodulo(y, expsss)
+        next_y = ((y - rem_y) >> sss) + UInt128(1)
+        sub = extendedproduct(size - sss, x >> sss, next_y, table, exceptiontable)
+        return (sub << sss) + rem_y - expsss
+    elseif x == masksss
+        return onemod_pow2(y, size - sss) << sss
+    else
+        inner = extendedproduct(size, rem_x, y, table, exceptiontable)
+        return extendedproduct(size, x - rem_x, inner, table, exceptiontable)
+    end
+end
+
+@inline function extendedproduct(size::Int, x::Integer, y::Integer, table::Vector{Vector{UInt64}}, exceptiontable::Dict{UInt32, ExceptionEntry{UInt128}})::UInt128
+    if size <= fastlevel48
+        return UInt128(fastproduct(size, x, y, table))
+    end
+    return extendedproduct(size, UInt128(x), reduce_y(UInt128, y, size), table, exceptiontable)
+end
+
+# ------------------------------------------------------------------------------
+# Level 3: sizes 97..192 (UInt256 values, UInt64 keys)
+# ------------------------------------------------------------------------------
+const ttt = 64
+const fastlevel96 = 96
+const expttt = UInt256(1) << 64
+const maskttt = expttt - UInt256(1)
+const expfastlevel96 = UInt256(1) << 96
+const halfexpfastlevel96 = UInt256(1) << 95
+
+const superexceptiontable = Dict{UInt64, ExceptionEntry{UInt256}}()
+
+@inline function supersmallpseudoproduct(size::Int, x::UInt256, y::UInt256, table::Vector{Vector{UInt64}})::UInt256
+    x > expttt && return UInt256(0)
+    a = UInt256(extendedproduct(fastlevel96, x, y, table, exceptiontable))
+    if a <= halfexpfastlevel96
+        return a
+    end
+    return a + (pow2(UInt256, size) - expfastlevel96)
+end
+
+function superexceptionproduct(exception::ExceptionEntry{UInt256}, size::Int, x::UInt256, y::UInt256, table::Vector{Vector{UInt64}})::UInt256
+    partial = UInt256(extendedproduct(fastlevel96, x, y, table, exceptiontable))
+    nn = exception.lpl
+    mody = onemod_pow2(y, nn)
+    comp = exception.comp
+    target = size - fastlevel96
+    count = 0
+    @inbounds for i in 1:length(comp)
+        val, runlen = comp[i]
+        take = min(runlen, target - count)
+        if val == pow2(UInt256, nn)
+            nn += 1
+            mody = onemod_pow2(y, nn)
+        end
+        if mody > val
+            partial += mask(UInt256, take) << (fastlevel96 + count)
+        end
+        count += take
+        count >= target && break
+    end
+    return partial
+end
+
+function superextendedproduct(size::Int, x::UInt256, y::UInt256, table::Vector{Vector{UInt64}})::UInt256
+    if size <= fastlevel96
+        return UInt256(extendedproduct(size, x, y, table, exceptiontable))
+    end
+    if size > 2 * fastlevel96
+        return UInt256(0)
+    end
+
+    if x < maskttt
+        entry = get(superexceptiontable, UInt64(x), nothing)
+        if entry === nothing
+            return supersmallpseudoproduct(size, x, y, table)
+        end
+        return superexceptionproduct(entry, size, x, y, table)
+    end
+
+    rem_x = x & maskttt
+    if rem_x == UInt256(0)
+        rem_y = onemodulo(y, expttt)
+        next_y = ((y - rem_y) >> ttt) + UInt256(1)
+        sub = superextendedproduct(size - ttt, x >> ttt, next_y, table)
+        return (sub << ttt) + rem_y - expttt
+    elseif x == maskttt
+        return onemod_pow2(y, size - ttt) << ttt
+    else
+        inner = superextendedproduct(size, rem_x, y, table)
+        return superextendedproduct(size, x - rem_x, inner, table)
+    end
+end
+
+@inline function superextendedproduct(size::Int, x::Integer, y::Integer, table::Vector{Vector{UInt64}})::UInt256
+    if size <= fastlevel96
+        return UInt256(extendedproduct(size, x, y, table, exceptiontable))
+    end
+    return superextendedproduct(size, UInt256(x), reduce_y(UInt256, y, size), table)
+end
+
+# ------------------------------------------------------------------------------
+# Level 4: sizes 193..384 (UInt512 values, UInt128 keys)
+# ------------------------------------------------------------------------------
+const ultrattt = 128
+const fastlevel192 = 192
+const expultrattt = UInt512(1) << 128
+const maskultrattt = expultrattt - UInt512(1)
+const expfastlevel192 = UInt512(1) << 192
+const halfexpfastlevel192 = UInt512(1) << 191
+
+const ultraexceptiontable = Dict{UInt128, ExceptionEntry{UInt512}}()
+
+@inline function ultrasmallpseudoproduct(size::Int, x::UInt512, y::UInt512, table::Vector{Vector{UInt64}})::UInt512
+    x > expultrattt && return UInt512(0)
+    a = UInt512(superextendedproduct(fastlevel192, x, y, table))
+    if a <= halfexpfastlevel192
+        return a
+    end
+    return a + (pow2(UInt512, size) - expfastlevel192)
+end
+
+function ultraexceptionproduct(exception::ExceptionEntry{UInt512}, size::Int, x::UInt512, y::UInt512, table::Vector{Vector{UInt64}})::UInt512
+    partial = UInt512(superextendedproduct(fastlevel192, x, y, table))
+    nn = exception.lpl
+    mody = onemod_pow2(y, nn)
+    comp = exception.comp
+    target = size - fastlevel192
+    count = 0
+    @inbounds for i in 1:length(comp)
+        val, runlen = comp[i]
+        take = min(runlen, target - count)
+        if val == pow2(UInt512, nn)
+            nn += 1
+            mody = onemod_pow2(y, nn)
+        end
+        if mody > val
+            partial += mask(UInt512, take) << (fastlevel192 + count)
+        end
+        count += take
+        count >= target && break
+    end
+    return partial
+end
+
+function ultraextendedproduct(size::Int, x::UInt512, y::UInt512, table::Vector{Vector{UInt64}})::UInt512
+    if size <= fastlevel192
+        return UInt512(superextendedproduct(size, x, y, table))
+    end
+    if size > 2 * fastlevel192
+        return UInt512(0)
+    end
+
+    if x < maskultrattt
+        entry = get(ultraexceptiontable, UInt128(x), nothing)
+        if entry === nothing
+            return ultrasmallpseudoproduct(size, x, y, table)
+        end
+        return ultraexceptionproduct(entry, size, x, y, table)
+    end
+
+    rem_x = x & maskultrattt
+    if rem_x == UInt512(0)
+        rem_y = onemodulo(y, expultrattt)
+        next_y = ((y - rem_y) >> ultrattt) + UInt512(1)
+        sub = ultraextendedproduct(size - ultrattt, x >> ultrattt, next_y, table)
+        return (sub << ultrattt) + rem_y - expultrattt
+    elseif x == maskultrattt
+        return onemod_pow2(y, size - ultrattt) << ultrattt
+    else
+        inner = ultraextendedproduct(size, rem_x, y, table)
+        return ultraextendedproduct(size, x - rem_x, inner, table)
+    end
+end
+
+@inline function ultraextendedproduct(size::Int, x::Integer, y::Integer, table::Vector{Vector{UInt64}})::UInt512
+    if size <= fastlevel192
+        return UInt512(superextendedproduct(size, x, y, table))
+    end
+    return ultraextendedproduct(size, UInt512(x), reduce_y(UInt512, y, size), table)
+end
+
+# ------------------------------------------------------------------------------
+# Level 5: sizes 385..768 (UInt1024 values, UInt256 keys)
+# ------------------------------------------------------------------------------
+const extremettt = 256
+const fastlevel384 = 384
+const expextremettt = UInt1024(1) << 256
+const maskextremettt = expextremettt - UInt1024(1)
+const expfastlevel384 = UInt1024(1) << 384
+const halfexpfastlevel384 = UInt1024(1) << 383
+
+const extremeexceptiontable = Dict{UInt256, ExceptionEntry{UInt1024}}()
+
+@inline function extremesmallpseudoproduct(size::Int, x::UInt1024, y::UInt1024, table::Vector{Vector{UInt64}})::UInt1024
+    x > expextremettt && return UInt1024(0)
+    a = UInt1024(ultraextendedproduct(fastlevel384, x, y, table))
+    if a <= halfexpfastlevel384
+        return a
+    end
+    return a + (pow2(UInt1024, size) - expfastlevel384)
+end
+
+function extremeexceptionproduct(exception::ExceptionEntry{UInt1024}, size::Int, x::UInt1024, y::UInt1024, table::Vector{Vector{UInt64}})::UInt1024
+    partial = UInt1024(ultraextendedproduct(fastlevel384, x, y, table))
+    nn = exception.lpl
+    mody = onemod_pow2(y, nn)
+    comp = exception.comp
+    target = size - fastlevel384
+    count = 0
+    @inbounds for i in 1:length(comp)
+        val, runlen = comp[i]
+        take = min(runlen, target - count)
+        if val == pow2(UInt1024, nn)
+            nn += 1
+            mody = onemod_pow2(y, nn)
+        end
+        if mody > val
+            partial += mask(UInt1024, take) << (fastlevel384 + count)
+        end
+        count += take
+        count >= target && break
+    end
+    return partial
+end
+
+function extremeextendedproduct(size::Int, x::UInt1024, y::UInt1024, table::Vector{Vector{UInt64}})::UInt1024
+    if size <= fastlevel384
+        return UInt1024(ultraextendedproduct(size, x, y, table))
+    end
+    if size > 2 * fastlevel384
+        return UInt1024(0)
+    end
+
+    if x < maskextremettt
+        entry = get(extremeexceptiontable, UInt256(x), nothing)
+        if entry === nothing
+            return extremesmallpseudoproduct(size, x, y, table)
+        end
+        return extremeexceptionproduct(entry, size, x, y, table)
+    end
+
+    rem_x = x & maskextremettt
+    if rem_x == UInt1024(0)
+        rem_y = onemodulo(y, expextremettt)
+        next_y = ((y - rem_y) >> extremettt) + UInt1024(1)
+        sub = extremeextendedproduct(size - extremettt, x >> extremettt, next_y, table)
+        return (sub << extremettt) + rem_y - expextremettt
+    elseif x == maskextremettt
+        return onemod_pow2(y, size - extremettt) << extremettt
+    else
+        inner = extremeextendedproduct(size, rem_x, y, table)
+        return extremeextendedproduct(size, x - rem_x, inner, table)
+    end
+end
+
+@inline function extremeextendedproduct(size::Int, x::Integer, y::Integer, table::Vector{Vector{UInt64}})::UInt1024
+    if size <= fastlevel384
+        return UInt1024(ultraextendedproduct(size, x, y, table))
+    end
+    return extremeextendedproduct(size, UInt1024(x), reduce_y(UInt1024, y, size), table)
+end
+
+# ------------------------------------------------------------------------------
+# Unified logperiodlength, threshold, thresholdtest, thresholdpair, addthresh
+# ------------------------------------------------------------------------------
+function logperiodlength(size::Int, x::Integer)::Int
+    if size <= fastlevel48
+        p2 = pow2(UInt64, size)
+        xu = UInt64(x)
+        xu == p2 - UInt64(1) && return 0
+        xu == p2 && return size
+        ispow2(p2 - xu - UInt64(1)) && return 1
+        n = 1
+        while fastproduct(size, xu, pow2(UInt64, n), table) < p2
+            n += 1
+        end
+        return n
+    elseif size <= fastlevel96
+        p2 = pow2(UInt128, size)
+        xu = UInt128(x)
+        xu == p2 - UInt128(1) && return 0
+        xu == p2 && return size
+        ispow2(p2 - xu - UInt128(1)) && return 1
+        n = 1
+        while extendedproduct(size, xu, pow2(UInt128, n), table, exceptiontable) < p2
+            n += 1
+        end
+        return n
+    elseif size <= fastlevel192
+        p2 = pow2(UInt256, size)
+        xu = UInt256(x)
+        xu == p2 - UInt256(1) && return 0
+        xu == p2 && return size
+        ispow2(p2 - xu - UInt256(1)) && return 1
+        n = 1
+        while superextendedproduct(size, xu, pow2(UInt256, n), table) < p2
+            n += 1
+        end
+        return n
+    elseif size <= fastlevel384
+        p2 = pow2(UInt512, size)
+        xu = UInt512(x)
+        xu == p2 - UInt512(1) && return 0
+        xu == p2 && return size
+        ispow2(p2 - xu - UInt512(1)) && return 1
+        n = 1
+        while ultraextendedproduct(size, xu, pow2(UInt512, n), table) < p2
+            n += 1
+        end
+        return n
+    else
+        p2 = pow2(UInt1024, size)
+        xu = UInt1024(x)
+        xu == p2 - UInt1024(1) && return 0
+        xu == p2 && return size
+        ispow2(p2 - xu - UInt1024(1)) && return 1
+        n = 1
+        while extremeextendedproduct(size, xu, pow2(UInt1024, n), table) < p2
+            n += 1
+        end
+        return n
+    end
+end
+
+function threshold_48(size::Int, x::Integer)::UInt64
+    xu = UInt64(x)
+    half = pow2(UInt64, size - 1)
+    lpl = 0
+    for i in 0:size
+        if fastproduct(size, xu, pow2(UInt64, i), table) > half
+            lpl = i
+            break
+        end
+    end
+    count = UInt64(0)
+    for i in reverse(0:lpl)
+        step = pow2(UInt64, i)
+        if fastproduct(size, xu, count + step, table) <= half
+            count += step
+        end
+    end
+    return count
+end
+
+function threshold_96(size::Int, x::Integer)::UInt128
+    xu = UInt128(x)
+    half = pow2(UInt128, size - 1)
+    lpl = 0
+    for i in 0:size
+        if extendedproduct(size, xu, pow2(UInt128, i), table, exceptiontable) > half
+            lpl = i
+            break
+        end
+    end
+    count = UInt128(0)
+    for i in reverse(0:lpl)
+        step = pow2(UInt128, i)
+        if extendedproduct(size, xu, count + step, table, exceptiontable) <= half
+            count += step
+        end
+    end
+    return count
+end
+
+function threshold_192(size::Int, x::Integer)::UInt256
+    xu = UInt256(x)
+    half = pow2(UInt256, size - 1)
+    lpl = 0
+    for i in 0:size
+        if superextendedproduct(size, xu, pow2(UInt256, i), table) > half
+            lpl = i
+            break
+        end
+    end
+    count = UInt256(0)
+    for i in reverse(0:lpl)
+        step = pow2(UInt256, i)
+        if superextendedproduct(size, xu, count + step, table) <= half
+            count += step
+        end
+    end
+    return count
+end
+
+function threshold_384(size::Int, x::Integer)::UInt512
+    xu = UInt512(x)
+    half = pow2(UInt512, size - 1)
+    lpl = 0
+    for i in 0:size
+        if ultraextendedproduct(size, xu, pow2(UInt512, i), table) > half
+            lpl = i
+            break
+        end
+    end
+    count = UInt512(0)
+    for i in reverse(0:lpl)
+        step = pow2(UInt512, i)
+        if ultraextendedproduct(size, xu, count + step, table) <= half
+            count += step
+        end
+    end
+    return count
+end
+
+function threshold_768(size::Int, x::Integer)::UInt1024
+    xu = UInt1024(x)
+    half = pow2(UInt1024, size - 1)
+    lpl = 0
+    for i in 0:size
+        if extremeextendedproduct(size, xu, pow2(UInt1024, i), table) > half
+            lpl = i
+            break
+        end
+    end
+    count = UInt1024(0)
+    for i in reverse(0:lpl)
+        step = pow2(UInt1024, i)
+        if extremeextendedproduct(size, xu, count + step, table) <= half
+            count += step
+        end
+    end
+    return count
+end
+
+function threshold(size::Int, x::Integer)
+    if size <= fastlevel48
+        return threshold_48(size, x)
+    elseif size <= fastlevel96
+        return threshold_96(size, x)
+    elseif size <= fastlevel192
+        return threshold_192(size, x)
+    elseif size <= fastlevel384
+        return threshold_384(size, x)
+    else
+        return threshold_768(size, x)
+    end
+end
+
+function thresholdtest(size::Int, x::Integer, thresh::Integer)::Bool
+    thresh <= 0 && return false
+    UInt1024(thresh) >= pow2(UInt1024, size) && return false
+    if size <= fastlevel48
+        xu = UInt64(x)
+        tu = UInt64(thresh)
+        half = pow2(UInt64, size - 1)
+        return (fastproduct(size, xu, tu, table) <= half) &&
+               (fastproduct(size, xu, tu + UInt64(1), table) > half)
+    elseif size <= fastlevel96
+        xu = UInt128(x)
+        tu = UInt128(thresh)
+        half = pow2(UInt128, size - 1)
+        return (extendedproduct(size, xu, tu, table, exceptiontable) <= half) &&
+               (extendedproduct(size, xu, tu + UInt128(1), table, exceptiontable) > half)
+    elseif size <= fastlevel192
+        xu = UInt256(x)
+        tu = UInt256(thresh)
+        half = pow2(UInt256, size - 1)
+        return (superextendedproduct(size, xu, tu, table) <= half) &&
+               (superextendedproduct(size, xu, tu + UInt256(1), table) > half)
+    elseif size <= fastlevel384
+        xu = UInt512(x)
+        tu = UInt512(thresh)
+        half = pow2(UInt512, size - 1)
+        return (ultraextendedproduct(size, xu, tu, table) <= half) &&
+               (ultraextendedproduct(size, xu, tu + UInt512(1), table) > half)
+    else
+        xu = UInt1024(x)
+        tu = UInt1024(thresh)
+        half = pow2(UInt1024, size - 1)
+        return (extremeextendedproduct(size, xu, tu, table) <= half) &&
+               (extremeextendedproduct(size, xu, tu + UInt1024(1), table) > half)
+    end
+end
+
+function thresholdpair(size::Int, x::Integer)
+    i_res = 0
+    j_res = 0
+    if size <= fastlevel96
+        xu = UInt128(x)
+        half = pow2(UInt128, size - 1)
+        for i in 0:size
+            i_res = i
+            extendedproduct(size, xu, pow2(UInt128, i), table, exceptiontable) > half && break
+        end
+        pi = pow2(UInt128, i_res)
+        for j in 0:(i_res - 1)
+            j_res = j
+            extendedproduct(size, xu, pi - pow2(UInt128, j), table, exceptiontable) <= half && break
+        end
+    elseif size <= fastlevel192
+        xu = UInt256(x)
+        half = pow2(UInt256, size - 1)
+        for i in 0:size
+            i_res = i
+            superextendedproduct(size, xu, pow2(UInt256, i), table) > half && break
+        end
+        pi = pow2(UInt256, i_res)
+        for j in 0:(i_res - 1)
+            j_res = j
+            superextendedproduct(size, xu, pi - pow2(UInt256, j), table) <= half && break
+        end
+    elseif size <= fastlevel384
+        xu = UInt512(x)
+        half = pow2(UInt512, size - 1)
+        for i in 0:size
+            i_res = i
+            ultraextendedproduct(size, xu, pow2(UInt512, i), table) > half && break
+        end
+        pi = pow2(UInt512, i_res)
+        for j in 0:(i_res - 1)
+            j_res = j
+            ultraextendedproduct(size, xu, pi - pow2(UInt512, j), table) <= half && break
+        end
+    else
+        xu = UInt1024(x)
+        half = pow2(UInt1024, size - 1)
+        for i in 0:size
+            i_res = i
+            extremeextendedproduct(size, xu, pow2(UInt1024, i), table) > half && break
+        end
+        pi = pow2(UInt1024, i_res)
+        for j in 0:(i_res - 1)
+            j_res = j
+            extremeextendedproduct(size, xu, pi - pow2(UInt1024, j), table) <= half && break
+        end
+    end
+    return [i_res, j_res]
+end
+
+function _addthresh_entry!(
+    dict::Dict{K, ExceptionEntry{V}},
+    key::K,
+    size::Int,
+    baselevel::Int,
+    thresh::V,
+    base_thresh::V,
+    lpl::Int,
+) where {K<:Unsigned, V<:Unsigned}
+    entry = get(dict, key, nothing)
+    if entry === nothing
+        n_prev = size - 1 - baselevel
+        comp = Tuple{V, Int}[]
+        if n_prev > 0
+            if base_thresh == thresh
+                push!(comp, (base_thresh, n_prev + 1))
+            else
+                push!(comp, (base_thresh, n_prev))
+                push!(comp, (thresh, 1))
+            end
+        else
+            push!(comp, (thresh, 1))
+        end
+        dict[key] = ExceptionEntry{V}(comp, lpl)
+        return true
+    else
+        on = entry.comp
+        if thresh == on[end][1]
+            on[end] = (on[end][1], on[end][2] + 1)
+        else
+            push!(on, (thresh, 1))
+        end
+        return false
+    end
+end
+
+function addthresh(iii::Integer, size::Int, thresh::Integer)
+    if size <= fastlevel96
+        key = UInt32(iii)
+        if !haskey(exceptiontable, key)
+            push!(ultralist, key)
+            t0 = UInt128(threshold_48(fastlevel48, key))
+            lpl = logperiodlength(fastlevel48, key)
+            _addthresh_entry!(exceptiontable, key, size, fastlevel48, UInt128(thresh), t0, lpl)
+        else
+            _addthresh_entry!(exceptiontable, key, size, fastlevel48, UInt128(thresh), UInt128(0), 0)
+        end
+    elseif size <= fastlevel192
+        key = UInt64(iii)
+        if !haskey(superexceptiontable, key)
+            t0 = UInt256(threshold_96(fastlevel96, key))
+            lpl = logperiodlength(fastlevel96, key)
+            _addthresh_entry!(superexceptiontable, key, size, fastlevel96, UInt256(thresh), t0, lpl)
+        else
+            _addthresh_entry!(superexceptiontable, key, size, fastlevel96, UInt256(thresh), UInt256(0), 0)
+        end
+    elseif size <= fastlevel384
+        key = UInt128(iii)
+        if !haskey(ultraexceptiontable, key)
+            push!(ultralist, key)
+            t0 = UInt512(threshold_192(fastlevel192, key))
+            lpl = logperiodlength(fastlevel192, key)
+            _addthresh_entry!(ultraexceptiontable, key, size, fastlevel192, UInt512(thresh), t0, lpl)
+        else
+            _addthresh_entry!(ultraexceptiontable, key, size, fastlevel192, UInt512(thresh), UInt512(0), 0)
+        end
+    else
+        key = UInt256(iii)
+        if !haskey(extremeexceptiontable, key)
+            push!(extremelist, key)
+            t0 = UInt1024(threshold_384(fastlevel384, key))
+            lpl = logperiodlength(fastlevel384, key)
+            _addthresh_entry!(extremeexceptiontable, key, size, fastlevel384, UInt1024(thresh), t0, lpl)
+        else
+            _addthresh_entry!(extremeexceptiontable, key, size, fastlevel384, UInt1024(thresh), UInt1024(0), 0)
+        end
+    end
+end
+
+# ------------------------------------------------------------------------------
+# Threshold candidate search helpers
+# ------------------------------------------------------------------------------
+@inline function _find_thresh_192(size::Int, iii_512::UInt512, ip1_512::UInt512, half::UInt512)::UInt512
+    for ia in 1:size
+        pia = pow2(UInt512, ia)
+        for ja in reverse(0:(ia - 1))
+            thresh = pia - pow2(UInt512, ja)
+            inner = ultraextendedproduct(size - 1, iii_512, thresh, table)
+            if ultraextendedproduct(size, inner, ip1_512, table) > half
+                return thresh
+            end
+        end
+    end
+    return UInt512(0)
+end
+
+# Extended candidate search for size >= 257:
+# Includes 2^ia - 2^ja AND 2^(i+1) - 2^j - 1 (i = ia - 1, j = ja, bitwise submask (ja & i) == ja)
+@inline function _find_thresh_192_ext(size::Int, iii_512::UInt512, ip1_512::UInt512, half::UInt512)::UInt512
+    for ia in 1:size
+        pia = pow2(UInt512, ia)
+        im1 = ia - 1
+        for ja in reverse(0:im1)
+            pja = pow2(UInt512, ja)
+            if 1 <= ja <= ia - 2 && (ja & im1) == ja
+                thresh2 = pia - pja - UInt512(1)
+                inner2 = ultraextendedproduct(size - 1, iii_512, thresh2, table)
+                if ultraextendedproduct(size, inner2, ip1_512, table) > half
+                    return thresh2
+                end
+            end
+            thresh = pia - pja
+            inner = ultraextendedproduct(size - 1, iii_512, thresh, table)
+            if ultraextendedproduct(size, inner, ip1_512, table) > half
+                return thresh
+            end
+        end
+    end
+    return UInt512(0)
+end
+
+@inline function _find_thresh_384_ext(size::Int, iii_1024::UInt1024, ip1_1024::UInt1024, half::UInt1024)::UInt1024
+    for ia in 1:size
+        pia = pow2(UInt1024, ia)
+        im1 = ia - 1
+        for ja in reverse(0:im1)
+            pja = pow2(UInt1024, ja)
+            if 1 <= ja <= ia - 2 && (ja & im1) == ja
+                thresh2 = pia - pja - UInt1024(1)
+                inner2 = extremeextendedproduct(size - 1, iii_1024, thresh2, table)
+                if extremeextendedproduct(size, inner2, ip1_1024, table) > half
+                    return thresh2
+                end
+            end
+            thresh = pia - pja
+            inner = extremeextendedproduct(size - 1, iii_1024, thresh, table)
+            if extremeextendedproduct(size, inner, ip1_1024, table) > half
+                return thresh
+            end
+        end
+    end
+    return UInt1024(0)
+end
+
+@inline function _entry_total_len(e::ExceptionEntry)::Int
+    tot = 0
+    @inbounds for i in 1:length(e.comp)
+        tot += e.comp[i][2]
+    end
+    return tot
+end
+
+# ------------------------------------------------------------------------------
+# Compiled runners for each stage (keeps global variables intact without boxing)
+# ------------------------------------------------------------------------------
+function _run_scan_48!(size::Int, point::UInt32, gaps::Vector{UInt32}, log_hex::Bool)
+    half = pow2(UInt128, size - 1)
+    endpoint = false
+    while point > UInt32(1)
+        endpoint && break
+        found = false
+        for aalr in gaps
+            if aalr >= point
+                endpoint = true
+                break
+            end
+            iii = point - aalr
+            iii_128 = UInt128(iii)
+            ip1_128 = iii_128 + UInt128(1)
+            escape = false
+            threshpoint = UInt128(0)
+            for ia in 1:size
+                pia = pow2(UInt128, ia)
+                for ja in reverse(0:(ia - 1))
+                    thresh = pia - pow2(UInt128, ja)
+                    inner = extendedproduct(size - 1, iii_128, thresh, table, exceptiontable)
+                    if extendedproduct(size, inner, ip1_128, table, exceptiontable) > half
+                        threshpoint = thresh
+                        escape = true
+                        break
+                    end
+                end
+                escape && break
+            end
+            if haskey(exceptiontable, iii) || threshpoint != UInt128(threshold_48(fastlevel48, iii))
+                addthresh(iii, size, threshpoint)
+                point = iii
+                log_hex && @info string(iii, base=16)
+                found = true
+                break
+            end
+        end
+        !found && (endpoint = true)
+    end
+    return point, endpoint
+end
+
+function _run_range_48!(sizes::UnitRange{Int}, superlist::Vector{UInt32})
+    thresh = UInt128(0)
+    yaa = 0
+    for size in sizes
+        @info string("Computing table", size)
+        half = pow2(UInt128, size - 1)
+        for iii in superlist
+            iii_128 = UInt128(iii)
+            ip1_128 = iii_128 + UInt128(1)
+            thresh = UInt128(0)
+            exit = false
+            for ia in 1:size
+                exit && break
+                pia = pow2(UInt128, ia)
+                for ja in reverse(0:(ia - 1))
+                    thresh = pia - pow2(UInt128, ja)
+                    inner = extendedproduct(size - 1, iii_128, thresh, table, exceptiontable)
+                    if extendedproduct(size, inner, ip1_128, table, exceptiontable) > half
+                        exit = true
+                        break
+                    end
+                end
+                exit && break
+            end
+            if !haskey(exceptiontable, iii)
+                if thresh == UInt128(threshold_48(fastlevel48, iii))
+                    yaa += 1
+                    continue
+                end
+            end
+            addthresh(iii, size, thresh)
+        end
+    end
+    return thresh, yaa
+end
+
+function _run_scan_96!(size::Int, point::UInt64, gaps::Vector{UInt64})
+    half = pow2(UInt256, size - 1)
+    endpoint = false
+    while point > UInt64(1)
+        endpoint && break
+        found = false
+        for aalr in gaps
+            if aalr >= point
+                endpoint = true
+                break
+            end
+            iii = point - aalr
+            iii_256 = UInt256(iii)
+            ip1_256 = iii_256 + UInt256(1)
+            escape = false
+            threshpoint = UInt256(0)
+            for ia in 1:size
+                pia = pow2(UInt256, ia)
+                for ja in reverse(0:(ia - 1))
+                    thresh = pia - pow2(UInt256, ja)
+                    inner = superextendedproduct(size - 1, iii_256, thresh, table)
+                    if superextendedproduct(size, inner, ip1_256, table) > half
+                        threshpoint = thresh
+                        escape = true
+                        break
+                    end
+                end
+                escape && break
+            end
+            if haskey(superexceptiontable, iii) || threshpoint != UInt256(threshold_96(fastlevel96, iii))
+                addthresh(iii, size, threshpoint)
+                point = iii
+                @info string(iii, base=16)
+                found = true
+                break
+            end
+        end
+        !found && (endpoint = true)
+    end
+    return point, endpoint
+end
+
+function _run_range_96!(sizes::UnitRange{Int}, cardlist::Vector{UInt64})
+    thresh = UInt256(0)
+    yaa = 0
+    for size in sizes
+        @info string("Computing table", size)
+        half = pow2(UInt256, size - 1)
+        for iii in cardlist
+            iii_256 = UInt256(iii)
+            ip1_256 = iii_256 + UInt256(1)
+            thresh = UInt256(0)
+            exit = false
+            for ia in 1:size
+                exit && break
+                pia = pow2(UInt256, ia)
+                for ja in reverse(0:(ia - 1))
+                    thresh = pia - pow2(UInt256, ja)
+                    inner = superextendedproduct(size - 1, iii_256, thresh, table)
+                    if superextendedproduct(size, inner, ip1_256, table) > half
+                        exit = true
+                        break
+                    end
+                end
+                exit && break
+            end
+            if !haskey(superexceptiontable, iii)
+                if thresh == UInt256(threshold_96(fastlevel96, iii))
+                    yaa += 1
+                    continue
+                end
+            end
+            addthresh(iii, size, thresh)
+        end
+    end
+    return thresh, yaa
+end
+
+function _run_scan_192!(size::Int, point::UInt128, gaps::Vector{UInt128}, use_ext::Bool)
+    half = pow2(UInt512, size - 1)
+    endpoint = false
+    while point > UInt128(1)
+        endpoint && break
+        found = false
+        for aalr in gaps
+            if aalr >= point
+                endpoint = true
+                break
+            end
+            iii = point - aalr
+            iii_512 = UInt512(iii)
+            ip1_512 = iii_512 + UInt512(1)
+            threshpoint = use_ext ?
+                _find_thresh_192_ext(size, iii_512, ip1_512, half) :
+                _find_thresh_192(size, iii_512, ip1_512, half)
+            if haskey(ultraexceptiontable, iii) || !thresholdtest(fastlevel192, iii, threshpoint)
+                addthresh(iii, size, threshpoint)
+                point = iii
+                @info string(iii, base=16)
+                found = true
+                break
+            end
+        end
+        !found && (endpoint = true)
+    end
+    # Ensure any pre-existing keys are synchronized to `size`
+    expected_len = size - fastlevel192
+    for (iii, entry) in ultraexceptiontable
+        if _entry_total_len(entry) < expected_len
+            iii_512 = UInt512(iii)
+            ip1_512 = iii_512 + UInt512(1)
+            threshpoint = use_ext ?
+                _find_thresh_192_ext(size, iii_512, ip1_512, half) :
+                _find_thresh_192(size, iii_512, ip1_512, half)
+            addthresh(iii, size, threshpoint)
+        end
+    end
+    return point, endpoint
+end
+
+function _run_range_192!(sizes::UnitRange{Int}, cardlist::Vector{UInt128}, use_ext::Bool)
+    thresh = UInt512(0)
+    yaa = 0
+    for size in sizes
+	GC.gc();
+        @info string("Computing table", size)
+        half = pow2(UInt512, size - 1)
+        for iii in cardlist
+            iii_512 = UInt512(iii)
+            ip1_512 = iii_512 + UInt512(1)
+            thresh = use_ext ?
+                _find_thresh_192_ext(size, iii_512, ip1_512, half) :
+                _find_thresh_192(size, iii_512, ip1_512, half)
+            if !haskey(ultraexceptiontable, iii)
+                if thresholdtest(fastlevel192, iii, thresh)
+                    yaa += 1
+                    continue
+                end
+            end
+            addthresh(iii, size, thresh)
+        end
+    end
+    return thresh, yaa
+end
+
+function _run_scan_384!(size::Int, point::UInt256, gaps::Vector{UInt256})
+    half = pow2(UInt1024, size - 1)
+    endpoint = false
+    while point > UInt256(1)
+        endpoint && break
+        found = false
+        for aalr in gaps
+            if aalr >= point
+                endpoint = true
+                break
+            end
+            iii = point - aalr
+            iii_1024 = UInt1024(iii)
+            ip1_1024 = iii_1024 + UInt1024(1)
+            threshpoint = _find_thresh_384_ext(size, iii_1024, ip1_1024, half)
+            if haskey(extremeexceptiontable, iii) || !thresholdtest(fastlevel384, iii, threshpoint)
+                addthresh(iii, size, threshpoint)
+                point = iii
+                @info string(iii, base=16)
+                found = true
+                break
+            end
+        end
+        !found && (endpoint = true)
+    end
+    # Ensure any pre-existing keys are synchronized to `size`
+    expected_len = size - fastlevel384
+    for (iii, entry) in extremeexceptiontable
+        if _entry_total_len(entry) < expected_len
+            iii_1024 = UInt1024(iii)
+            ip1_1024 = iii_1024 + UInt1024(1)
+            threshpoint = _find_thresh_384_ext(size, iii_1024, ip1_1024, half)
+            addthresh(iii, size, threshpoint)
+        end
+    end
+    return point, endpoint
+end
+
+function _run_range_384!(sizes::UnitRange{Int}, cardlist::Vector{UInt256})
+    thresh = UInt1024(0)
+    yaa = 0
+    for size in sizes
+	GC.gc();
+        @info string("Computing table", size)
+        half = pow2(UInt1024, size - 1)
+        for iii in cardlist
+            iii_1024 = UInt1024(iii)
+            ip1_1024 = iii_1024 + UInt1024(1)
+            thresh = _find_thresh_384_ext(size, iii_1024, ip1_1024, half)
+            if !haskey(extremeexceptiontable, iii)
+                if thresholdtest(fastlevel384, iii, thresh)
+                    yaa += 1
+                    continue
+                end
+            end
+            addthresh(iii, size, thresh)
+        end
+    end
+    return thresh, yaa
+end
+
+# ==============================================================================
+# Stage 1: Tables 49..96
+# ==============================================================================
+diffsuperlist = UInt32[2, 10, 1, 1, 226, 13, 1, 65026, 13, 1, 1, 13, 2, 209, 1, 14, 1, 3, 9, 1, 2, 33, 13, 2, 129, 13, 2, 1, 13, 2, 17, 15, 513, 13, 2, 193, 15, 17, 15, 2049, 13, 2, 193, 15, 17, 15, 1, 13, 2, 193, 15, 17, 15, 257, 255, 8193, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 32769, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 1, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 4097, 255, 3585, 15, 225, 15, 65537, 13, 2, 193, 13, 2, 17, 15, 3073, 13, 2, 193, 15, 17, 15, 257, 255, 49153, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 4097, 255, 3585, 15, 225, 15, 589825, 13, 2, 193, 13, 2, 17, 15, 3073, 13, 2, 193, 15, 17, 15, 257, 255, 49153, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 4097, 255, 3585, 15, 225, 15, 1, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 49153, 15, 225, 15, 3585, 255, 4097, 255, 3585, 15, 225, 15, 1, 241, 14, 61441, 13, 2, 193, 15, 17, 15, 3329, 1, 14, 226, 14, 14745601, 13, 2, 193, 13, 2, 17, 15, 3073, 13, 2, 193, 15, 17, 15, 257, 255, 49153, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 4097, 255, 3585, 15, 225, 15, 786433, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 1, 65281, 14, 226, 14, 4261478401, 13, 2, 193, 13, 2, 17, 15, 3073, 13, 2, 193, 15, 17, 15, 257, 255, 49153, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 4097, 255, 3585, 15, 225, 15, 786433, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 1, 65281, 14, 226, 14, 1, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 49153, 15, 225, 15, 3585, 255, 4097, 255, 3585, 15, 225, 15, 786433, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 65537, 255, 65025, 255, 13631489, 65281, 14, 226, 14, 1, 241, 14, 61441, 13, 2, 193, 15, 17, 15, 3329, 1, 14, 226, 14, 851969, 1, 13, 1, 65281, 13, 2, 209, 1, 1]
+
+superlist = UInt32[4294967294]
+for a in diffsuperlist
+    push!(superlist, superlist[end] - a)
+end
+
+presuperlistloc = [9, 11, 16, 17, 267, 268, 269, 270, 272, 273, 274, 275, 277, 280, 281, 282, 283, 284, 286, 289, 290, 295, 296, 297, 298, 299, 300, 301, 302, 315, 316, 317, 318, 319, 366, 367, 368, 369, 371, 374, 375, 376, 379, 380, 381, 382, 384, 389]
+
+presuperlist = map(v -> superlist[v], presuperlistloc)
+pregap = sort(unique(presuperlist[1:(end - 1)] .- presuperlist[2:end]))
+gap = sort(unique(superlist[1:(end - 1)] .- superlist[2:end]))
+
+ultralist = UInt32[]
+
+@info string("Computing table", 49)
+ccq = 0
+size = 49
+point = superlist[9] + UInt32(1)
+point, endpoint = _run_scan_48!(size, point, pregap, true)
+
+thresh, yaa = _run_range_48!(50:64, superlist)
+
+@info string("Computing table", 65)
+ccq = 0
+size = 65
+point = superlist[1] + UInt32(1)
+point, endpoint = _run_scan_48!(size, point, gap, false)
+
+thresh, yaa = _run_range_48!(66:96, superlist)
+GC.gc()
+
+# ==============================================================================
+# Stage 2: Tables 97..192
+# ==============================================================================
+diffcardlist = UInt64[2, 10, 1, 1, 226, 13, 1, 65026, 13, 1, 1, 13, 2, 209, 1, 14, 4294836226, 13, 1, 65281, 15, 209, 1, 14, 18446462598732840961, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 49153, 15, 225, 15, 3585, 255, 4097, 255, 3585, 15, 225, 15, 786433, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 65537, 255, 65025, 255, 12582913, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 917505, 255, 65025, 255, 1048577, 255, 65025, 255, 917505, 65295, 240, 201326593, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 917505, 255, 65025, 255, 14680065, 255, 65025, 255, 917505, 65295, 240, 16777217, 255, 65025, 255, 16646145, 65535, 3221225473, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 917505, 255, 65025, 255, 14680065, 255, 65025, 255, 917505, 65295, 240, 234881025, 255, 65025, 255, 16646145, 65535, 268435457, 255, 65025, 255, 16646145, 65535, 234881025, 65295, 240, 917505, 65295, 240, 14680065, 65295, 240, 917505, 15, 65505, 15, 55834574849, 65281, 14, 226, 14, 4278190081, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 851969, 65521, 14, 14745601, 255, 65025, 255, 851969, 65521, 14, 281341832724481, 65281, 14, 226, 14, 4278190081, 15, 225, 15, 3585, 255, 57345, 255, 3585, 15, 225, 15, 851969, 65521, 14, 14745601, 255, 65025, 255, 851969, 65521, 14, 55834574849, 1, 13, 1, 65281, 15, 209, 1, 14, 1, 13, 2, 193, 15, 17, 15, 3073, 15, 225, 15, 257, 255, 49153, 15, 225, 15, 3585, 255, 4097, 255, 3585, 15, 225, 15, 851969, 65281, 14, 226, 14, 4292935681, 65281, 14, 226, 14, 851969, 1]
+
+cardlist = UInt64[18446744073709551614]
+for a in diffcardlist
+    push!(cardlist, cardlist[end] - a)
+end
+
+precardlistloc = sort(vcat(24:222, [18, 20, 224, 228, 229, 266]))
+precardlist = map(v -> cardlist[v], precardlistloc)
+pregap = sort(unique(precardlist[1:(end - 1)] .- precardlist[2:end]))
+gap = sort(unique(cardlist[1:(end - 1)] .- cardlist[2:end]))
+gap = union(gap, pregap)
+pregap = UInt64[]
+sort!(gap)
+
+@info string("Computing table", 97)
+ccq = 0
+size = 97
+point = cardlist[18] + UInt64(1)
+point, endpoint = _run_scan_96!(size, point, gap)
+
+thresh, yaa = _run_range_96!(98:128, cardlist)
+
+@info string("Computing table", 129)
+ccq = 0
+size = 129
+point = cardlist[1] + UInt64(1)
+point, endpoint = _run_scan_96!(size, point, gap)
+
+thresh, yaa = _run_range_96!(130:192, cardlist)
+GC.gc()
+
+# ==============================================================================
+# Stage 3: Tables 193..384
+# ==============================================================================
+gap = UInt128[1, 2, 13, 14, 15, 17, 193, 225, 226, 240, 241, 255, 257, 3073, 3329, 3585, 4097, 49153, 57345, 61441, 65025, 65281, 65295, 65505, 65506, 65520, 65521, 65534, 65535, 65537, 786433, 851969, 917505, 1048577, 12582913, 14680065, 14745601, 15663105, 15728641, 16646145, 16777217, 201326593, 218103809, 234881025, 268435457, 3221225473, 3758096385, 4026531841, 4261412865, 4278190081, 4279107585, 4292870145, 4293918721, 4294836225, 4294836226, 4294901775, 4294967281, 4294967295, 4294967297, 51539607553, 55834574849, 60129542145, 68719476737, 824633720833, 962072674305, 966367641601, 1026497183745, 1030792151041, 1090921693185, 1099511627777, 13194139533313, 14293651161089, 15393162788865, 17592186044417, 211106232532993, 246290604621825, 263882790666241, 279275953455105, 280375465082881, 280435594625025, 281337537757185, 281406257233921, 281466386776065, 281474976710657, 3377699720527873, 3659174697238529, 3940649673949185, 4503599627370497, 54043195528445953, 63050394783186945, 63331869759897601, 67553994410557441, 71494644084506625, 72057594037927937, 864691128455135233, 936748722493063169, 1008806316530991105, 1152921504606846977, 13835058055282163713, 17293822569102704641, 18374686479671623681, 18446744069414584321, 18446744073709420546, 239807672958224171009, 1208353970548344178606081, 1208870479382408046051329, 79225744681071852408904089601, 340282366841710300949110269838224261121]
+
+ultralist = UInt128[]
+
+@info string("Computing table", 193)
+point = UInt128(340282366920938463444927863362353627135)
+ccq = 0
+size = 193
+point, endpoint = _run_scan_192!(size, point, gap, false)
+
+cardlist = sort!(collect(keys(ultraexceptiontable)), rev=true)
+
+thresh, yaa = _run_range_192!(194:256, cardlist, false)
+
+gap257 = UInt128[1, 2, 3, 9, 10, 11, 13, 14, 15, 17, 33, 129, 145, 193, 209, 225, 226, 240, 241, 255, 257, 513, 2049, 3073, 3329, 3585, 4097, 8193, 32769, 49153, 57345, 61441, 65025, 65026, 65041, 65281, 65295, 65505, 65506, 65520, 65521, 65534, 65535, 65537, 131073, 524289, 589825, 786433, 851969, 917505, 1048577, 2097153, 8388609, 12582913, 13631489, 14680065, 14745601, 15663105, 15728641, 16646145, 16777217, 33554433, 134217729, 201326593, 218103809, 234881025, 268435457, 536870913, 2147483649, 3221225473, 3758096385, 4026531841, 4261412865, 4261478401, 4278190081, 4279107585, 4292870145, 4292935681, 4293918721, 4294836225, 4294836226, 4294901761, 4294901775, 4294967281, 4294967295, 4294967297, 8589934593, 34359738369, 51539607553, 55834574849, 60129542145, 68719476737, 137438953473, 549755813889, 824633720833, 962072674305, 966367641601, 1026497183745, 1030792151041, 1090921693185, 1099511627777, 2199023255553, 8796093022209, 13194139533313, 14293651161089, 15393162788865, 17592186044417, 35184372088833, 140737488355329, 211106232532993, 246290604621825, 263882790666241, 279275953455105, 280375465082881, 280435594625025, 281337537757185, 281341832724481, 281401962266625, 281406257233921, 281466386776065, 281474976710657, 562949953421313, 2251799813685249, 3377699720527873, 3659174697238529, 3940649673949185, 4503599627370497, 9007199254740993, 36028797018963969, 54043195528445953, 63050394783186945, 63331869759897601, 67272519433846785, 67553994410557441, 71494644084506625, 72057594037927937, 144115188075855873, 576460752303423489, 864691128455135233, 936748722493063169, 1008806316530991105, 1152921504606846977, 2305843009213693953, 9223372036854775809, 13835058055282163713, 16140901064495857665, 17293822569102704641, 18302628885633695745, 18374686479671623681, 18378627129345572865, 18442240474082181121, 18446181123756130305, 18446462598732840961, 18446462658862383105, 18446744004990074881, 18446744065119617026, 18446744065119682561, 18446744069414584321, 18446744073709551617, 166020696663385964545, 221360928884514619393, 239807672958224171009, 258254417031933722625, 295147905179352825857, 3541774862152233910273, 3836922767331586736129, 4132070672510939561985, 4150517416584649113601, 4685472994722226110465, 4722366482869645213697, 56668397794435742564353, 66113130760175032991745, 75557863725914323419137, 906694364710971881029633, 1199499533392963593830401, 1204203453131759529492481, 1208870479382408046051329, 15716035654990179271180289, 79190685813856284089128058881, 79225744681071852408904089601, 340282366762482138453292676318389862401]
+
+@info string("Computing table", 257)
+point = typemax(UInt128)
+ccq = 0
+size = 257
+point, endpoint = _run_scan_192!(size, point, gap257, true)
+
+cardlist = sort!(collect(keys(ultraexceptiontable)), rev=true)
+
+thresh, yaa = _run_range_192!(258:384, cardlist, true)
+GC.gc()
+
+# ==============================================================================
+# Stage 4: Tables 385..768
+# ==============================================================================
+gap385_513 = UInt256[1, 2, 10, 13, 14, 15, 17, 193, 209, 225, 226, 240, 255, 257, 3073, 3585, 4097, 49153, 57345, 65025, 65026, 65280, 65281, 65295, 65505, 65506, 65520, 65521, 65534, 65535, 65537, 786433, 851969, 917505, 1048577, 12582913, 14680065, 14745601, 15663105, 16646145, 16711680, 16777217, 201326593, 234881025, 268435457, 3221225473, 3758096385, 4261412865, 4278190081, 4279107585, 4292870145, 4292935681, 4293853185, 4293918721, 4294836225, 4294836226, 4294901760, 4294901775, 4294967281, 4294967295, 4294967297, 51539607553, 55834574849, 60129542145, 68719476737, 824633720833, 962072674305, 966367641601, 1026497183745, 1090921693185, 1099511627777, 13194139533313, 15393162788865, 17592186044417, 211106232532993, 246290604621825, 279275953455105, 280375465082881, 280435594625025, 281337537757185, 281401962266625, 281406257233921, 281466386776065, 281474976710657, 3377699720527873, 3659174697238529, 3940649673949185, 4503599627370497, 54043195528445953, 63050394783186945, 63331869759897601, 67272519433846785, 71494644084506625, 72057594037927937, 864691128455135233, 1008806316530991105, 1152921504606846977, 13835058055282163713, 16140901064495857665, 18302628885633695745, 18374686479671623681, 18378627129345572865, 18442240474082181121, 18446181123756130305, 18446462658862383105, 18446744004990074881, 18446744065119617025, 18446744065119617026, 18446744069414584320, 18446744069414584321, 18446744069414584335, 18446744069414649841, 18446744069414649855, 18446744069415501825, 18446744073708503041, 18446744073709420546, 18446744073709486081, 18446744073709551615, 18446744073709551617, 221360928884514619393, 239807672958224171009, 258254417031933722625, 295147905179352825857, 3541774862152233910273, 4132070672510939561985, 4150517416584649113601, 4408771833616582836225, 4685472994722226110465, 4722366482869645213697, 56668397794435742564353, 66113130760175032991745, 75557863725914323419137, 906694364710971881029633, 1057810092162800527867905, 1199481086648889884278785, 1204203453131759529492481, 1204461707548791463215105, 1208335523804270469054465, 1208353970548344178606081, 1208612224965376112328705, 1208630671709449821880321, 1208870479382408046051329, 1208888926126481755602945, 1208925819614629174706177, 14507109835375550096474113, 15716035654990179271180289, 16924961474604808445886465, 19342813113834066795298817, 232113757366008801543585793, 270799383593676935134183425, 272008309413291564308889601, 288933270887896372754776065, 307067158182115810375368705, 309485009821345068724781057, 3713820117856140824697372673, 4332790137498830962146934785, 4951760157141521099596496897, 59421121885698253195157962753, 69324642199981295394350956545, 78609192494621647456094388225, 78918677504442992524819169281, 78935602465917597333265055745, 79189476888036669459953352705, 79208819701150503526748651521, 79225744662625108335194537985, 79225744681071852408904089601, 79226953846699139996302966785, 79228162219116432414191124481, 79228162477370849446124847105, 79228162514264337593543950337, 950737950171172051122527404033, 1029966112685436388716071354369, 1109194275199700726309615304705, 1267650600228229401496703205377, 15211807202738752817960438464513, 17747108403195211620953844875265, 17826336565709475958547388825601, 18935530840909176684857004130305, 20123953278623141748760163385345, 20282409603651670423947251286017, 243388915243820045087367015432193, 283953734451123385935261518004225, 324518553658426726783156020576257, 3894222643901120721397872246915073, 4543259751217974174964184288067585, 5151732039327524287682601826648065, 5172014448931175958106549077934081, 5173123643206375658832858693238785, 5189761557334371169727502922809345, 5191029207934599399128999626014721, 5192138402209799099855309241319425, 5192296858534827628530496329220097, 62307562302417931542365955950641153, 67499859160952759170896452279861249, 72692156019487586799426948609081345, 83076749736557242056487941267521537, 996920996838686904677855295210258433, 1163074496311801388790831177745301505, 1168266793170336216419361674074521601, 1318843402067846217646746067621904385, 1329227995784915872903807060280344577, 15950735949418990474845684723364134913, 18609191940988822220653298843924824065, 21267647932558653966460912964485513217, 255211775190703847597530955573826158593, 338953138925153547590470800371487866881, 340282366841710300949110269838224261121, 340282366920936045630182122247128350721, 340282366920938463426481119284349108226, 4423670769972200025023869896612986748929, 22290196445156074049168353659817976691425281, 22299724351429860326145328148826066201346049, 6277101735386636162685674728882321808129184755172790763521, 115792089237316195417293883273301227089434195242432897623355228563449095127041]
+
+extremelist = UInt256[]
+
+@info string("Computing table", 385)
+point = typemax(UInt256) - (UInt256(1) << 128) + (UInt256(1) << 64)
+ccq = 0
+size = 385
+point, endpoint = _run_scan_384!(size, point, gap385_513)
+
+cardlist = sort!(collect(keys(extremeexceptiontable)), rev=true)
+
+thresh, yaa = _run_range_384!(386:512, cardlist)
+
+@info string("Computing table", 513)
+point = typemax(UInt256)
+ccq = 0
+size = 513
+point, endpoint = _run_scan_384!(size, point, gap385_513)
+
+cardlist = sort!(collect(keys(extremeexceptiontable)), rev=true)
+
+thresh, yaa = _run_range_384!(514:768, cardlist)
