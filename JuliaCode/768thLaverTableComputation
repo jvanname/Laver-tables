@@ -7,7 +7,7 @@
 #superexceptiontable should have 266 entries.
 #ultraexceptiontable should have 64167 entries.
 #extremeexceptiontable should have 41126 entries.
-
+#All together, the data tables exceptiontable, superexceptiontable,ultraexceptiontable, and extremeexceptiontable take about 10 megabytes.
 
 using BitIntegers
 
