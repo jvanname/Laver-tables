@@ -33,6 +33,12 @@ struct ExceptionEntry{T<:Unsigned}
     lpl::Int
 end
 
+
+const superexceptiontable = Dict{UInt64, ExceptionEntry{UInt256}}()
+const exceptiontable = Dict{UInt32, ExceptionEntry{UInt128}}()
+const ultraexceptiontable = Dict{UInt128, ExceptionEntry{UInt512}}()
+const extremeexceptiontable = Dict{UInt256, ExceptionEntry{UInt1024}}()
+
 # Allow indexing entry[1] / entry[2] for compatibility with external code
 @inline Base.getindex(e::ExceptionEntry, i::Int) = i == 1 ? e.comp : e.lpl
 
@@ -166,8 +172,6 @@ const masksss = expsss - UInt128(1)
 const expfastlevel48 = UInt128(1) << 48
 const halfexpfastlevel48 = UInt128(1) << 47
 
-const exceptiontable = Dict{UInt32, ExceptionEntry{UInt128}}()
-
 @inline function smallpseudoproduct(size::Int, x::UInt128, y::UInt128, table::Vector{Vector{UInt64}})::UInt128
     x > expsss && return UInt128(0)
     a = UInt128(fastproduct(fastlevel48, x, y, table))
@@ -246,8 +250,6 @@ const expttt = UInt256(1) << 64
 const maskttt = expttt - UInt256(1)
 const expfastlevel96 = UInt256(1) << 96
 const halfexpfastlevel96 = UInt256(1) << 95
-
-const superexceptiontable = Dict{UInt64, ExceptionEntry{UInt256}}()
 
 @inline function supersmallpseudoproduct(size::Int, x::UInt256, y::UInt256, table::Vector{Vector{UInt64}})::UInt256
     x > expttt && return UInt256(0)
@@ -328,8 +330,6 @@ const maskultrattt = expultrattt - UInt512(1)
 const expfastlevel192 = UInt512(1) << 192
 const halfexpfastlevel192 = UInt512(1) << 191
 
-const ultraexceptiontable = Dict{UInt128, ExceptionEntry{UInt512}}()
-
 @inline function ultrasmallpseudoproduct(size::Int, x::UInt512, y::UInt512, table::Vector{Vector{UInt64}})::UInt512
     x > expultrattt && return UInt512(0)
     a = UInt512(superextendedproduct(fastlevel192, x, y, table))
@@ -408,8 +408,6 @@ const expextremettt = UInt1024(1) << 256
 const maskextremettt = expextremettt - UInt1024(1)
 const expfastlevel384 = UInt1024(1) << 384
 const halfexpfastlevel384 = UInt1024(1) << 383
-
-const extremeexceptiontable = Dict{UInt256, ExceptionEntry{UInt1024}}()
 
 @inline function extremesmallpseudoproduct(size::Int, x::UInt1024, y::UInt1024, table::Vector{Vector{UInt64}})::UInt1024
     x > expextremettt && return UInt1024(0)
